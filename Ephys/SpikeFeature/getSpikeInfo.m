@@ -52,6 +52,7 @@ SpikeInfo = table(repmat(Subject, n_units, 1), repmat(Session, n_units, 1), repm
 
 %% monopolar-triangulation location
 ch_location = [r.ChanMap.xcoords r.ChanMap.ycoords];
+ch_kcoords  = r.ChanMap.kcoords;
 unit_location = zeros(n_units, 3);
 % unit_location = getUnitLocation(r);
 for i = 1:n_units
@@ -236,7 +237,7 @@ end
 for k = 1:num_shank % for each shank
     ind_k = find(SpikeInfo.Shank==shanks(k));
     scatter(ax_loc, SpikeInfo.Location(ind_k,1), SpikeInfo.Location(ind_k,2), 15, 'black', 'filled', 'LineWidth', 1, 'MarkerFaceAlpha', .6);
-    scatter(ax_loc, ch_location(ind_k,1), ch_location(ind_k,2), 2, 'black', '.', 'LineWidth', 1, 'MarkerEdgeAlpha', .6);
+    scatter(ax_loc, ch_location(ch_kcoords==shanks(k),1), ch_location(ch_kcoords==shanks(k),2), 2, 'black', '.', 'LineWidth', 1, 'MarkerEdgeAlpha', .6);
 
     % assign regions
     regions_k = Regions(:,k);
