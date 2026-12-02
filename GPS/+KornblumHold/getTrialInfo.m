@@ -1,4 +1,9 @@
-function obj = getTrialInfo(obj, SessionData)
+function obj = getTrialInfo(obj, SessionData, bug_trial)
+
+if nargin<3
+    bug_trial = [];
+end
+
 % Get trial information of events' time points
 obj.NumTrials = SessionData.nTrials;
 
@@ -356,6 +361,11 @@ if length(obj.TargetFP) > 1
     disp(obj.TargetFP);
     obj.TargetFP = mode(obj.FP);
     fprintf("Take the mode number: %f\n", obj.TargetFP);
+end
+
+%% get bug trials from manual label
+if ~isempty(bug_trial)
+    obj.Outcome(ismember(obj.Trials, bug_trial.trial_id)) = "Bug";
 end
 
 %% remove bug trials
