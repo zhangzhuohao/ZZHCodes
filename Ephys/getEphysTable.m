@@ -6,7 +6,7 @@ end
 
 rb = r.Behavior;
 
-EphysTable = r.BehaviorClass.BehavTable(:, ["Subject", "Session", "Trials", "Stage", "FP", "PortCorrect", "PortChosen", "Cued", "Outcome"]);
+EphysTable = r.BehaviorClass.BehavTable(:, ["Subject", "Session", "Trials", "Stage", "FP", "RW", "PortCorrect", "PortChosen", "Cued", "Outcome"]);
 EphysTable = EphysTable(ismember(EphysTable.Trials, rb.TrialID), :);
 
 t_centin  = rb.EventTimings(rb.EventMarkers==find(strcmp(rb.Labels, 'PokeCentIn')));
