@@ -492,6 +492,7 @@ classdef KilosortOutputClass<handle
             BehClassPath = [];
             ImplantLateral = 'R';
             BitCode = false;
+            SuperCat = false;
 
             if nargin>=2
                 for i=1:2:size(varargin,2)
@@ -512,6 +513,8 @@ classdef KilosortOutputClass<handle
                             ImplantLateral = varargin{i+1};
                         case 'BitCode'
                             BitCode = varargin{i+1};
+                        case 'SuperCat'
+                            SuperCat = varargin{i+1};
                         otherwise
                             errordlg('unknown argument')
                     end
@@ -734,6 +737,29 @@ classdef KilosortOutputClass<handle
             try
                 r.EphysTable = getEphysTable(r);
             catch
+            end
+
+            %% Load supercat offsets if needed
+            if SuperCat
+                sc_offset_file = dir('./*sc_offsets.txt');
+                if isempty(sc_offset_file)
+                    error("did not find a supercat offset file.")
+                end
+
+                sc_offset_lines = readlines(sc_offset_file.name);
+                sc_offset = struct();
+                for i = 1:numel(sc_offset_lines)
+                    sc_parts = split(sc_offset_lines(i), ':');
+
+                    if numel(sc_parts) ~= 2
+                        continue
+                    end
+
+                    sc_field = strtrim(sc_parts(1));
+                    sc_values = sscanf(char(sc_parts(2)), '%f')';
+                    sc_offset.(char(sc_field)) = sc_values;
+                end
+                r.scOffset = sc_offset;
             end
 
             tic
