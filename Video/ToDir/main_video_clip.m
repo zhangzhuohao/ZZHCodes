@@ -25,30 +25,21 @@ view_front = 0; % Front-choice view
 view_init  = 0; % Initial view
 
 %% Loading data - Ephys (RTarray), Behavior (BehSessionClass), Video
-% Get session information by pwd
-path_info = split(pwd, filesep);
-Subject = path_info{end-2};
-Session = path_info{end};
-
 % load Ephys data
 disp('... loading RTarray ...');
-r_file = sprintf('./RTarray_%s_%s.mat', Subject, Session);
-if exist(r_file, 'file')
-    load(r_file, 'r');
+r_file = dir('./RTArray*.mat');
+% r_file = sprintf('./RTarray_%s_%s.mat', Subject, Session);
+if ~isempty(r_file) && numel(r_file)==1
+    load(r_file.name, 'r');
+elseif numel(r_file)>1
+    error('More than one RTArray file!');
 else
     error("No RTarray file!");
 end
 
-% load Behavior data
-disp('... loading behavior class ...');
-beh_file = dir(sprintf('GPSBehSessionClass*%s*%s.mat', upper(Subject), Session));
-if ~isempty(beh_file)
-    load(beh_file.name);
-    BehClass = obj;
-    clear obj;
-else
-    error("No Behavior class file!");
-end
+BehClass = r.BehaviorClass;
+Subject = BehClass.Subject;
+Session = BehClass.Session;
 
 % load video files
 disp('... find videos ...');
@@ -507,17 +498,17 @@ end
 % info table
 % 
 SaveNameUsedData = fullfile(VideoFolder, "UsedData.mat");
-save(SaveNameUsedData, 'FrameTableTop', 'FrameTableField', 'FrameInfoTop', 'FrameInfoField', 'ClipInfo', 'ClipInfoTop', 'ClipInfoField');
+save(SaveNameUsedData, 'FrameTableTop', 'FrameInfoTop', 'ClipInfo', 'ClipInfoTop'); % , 'FrameTableField', 'FrameInfoField', 'ClipInfoField'
 
 %%
-clearvars -except SaveNameUsedData scn_scl r;
+clearvars -except SaveNameUsedData r;
 load(SaveNameUsedData);
 
 %%
 % fprintf("\n----------------------------------------");
 % fprintf("\n----------------------------------------");
 % 
-ExportVideoClipFromAviEphys_Top(r, FrameInfoTop, ClipInfoTop, scn_scl, 1, 0);
+ExportVideoClipFromAviEphys_Top(r, FrameInfoTop, ClipInfoTop, 1, 0);
 
 % ExportVideoClipFromAviEphys_Field(r, FrameInfoField, ClipInfoField, scn_scl, 1, 0);
 
