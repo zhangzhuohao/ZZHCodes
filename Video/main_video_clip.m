@@ -14,13 +14,13 @@ clear; clc;
 
 fprintf("\nGPS video clipping with ephys recording ...\n");
 
-scn_scl = 1.25; % the scale ratio of the main display screen
+scn_scl = getScreenScale(); % the scale ratio of the main display screen
 
 bit_code = 1; % whether the led mark using bit coding
 
 % Set views to clip
 view_top   = 1; % Choice view
-view_field = 1; % Shuttle view
+view_field = 0; % Shuttle view
 view_front = 0; % Front-choice view
 view_init  = 0; % Initial view
 
@@ -34,7 +34,7 @@ Session = path_info{end};
 disp('... loading RTarray ...');
 r_file = sprintf('./RTarray_%s_%s.mat', Subject, Session);
 if exist(r_file, 'file')
-    load(r_file);
+    load(r_file, 'r');
 else
     error("No RTarray file!");
 end
