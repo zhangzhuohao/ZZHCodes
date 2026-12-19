@@ -1,0 +1,401 @@
+# Video clipping implementation log | 2026-12-18
+
+## Scope and installation
+
+Added two session scripts and seven shared MATLAB functions under D:\Codes\ZZHCodes\Video. No existing code, original recording, session script, alignment file or clip was edited. No Git commit was made. File hashes were compared after copying. Only the nine production .m files listed here were installed. Test scripts, test substitutes and generated clips stayed in the temporary test directory.
+
+| File | Responsibility |
+| --- | --- |
+| ToDir/main_videoClipEphys.m | Load the unique RTarray file, use r.BehaviorClass and r.Behavior, export in ephys time |
+| ToDir/main_videoClipBeh.m | Load obj from the unique GPSBehSessionClass file, use behavior time only |
+| Func/GetVideoEventInfo.m | Build separate trial tables in ms from actual trial IDs and the four single-valued poke events |
+| Func/ExtractVideoFrameInfo.m | Group AVI parts by TXT stem, check counts, store per-file frame numbers and camera start, optionally measure LED ROI |
+| Func/MatchVideoTrials.m | Run interactive LED detection, BitCode or pulse matching, intersect IDs in video order |
+| Func/AlignVideoFrameTime.m | Map each clock independently and transfer Top offsets to dependent cameras |
+| Func/AlignVideoViews.m | Order independent and dependent alignment, save MAT and CSV frame data and UsedData |
+| Func/ExportVideoClips.m | Select and render valid single-file windows, save MP4 and VidMeta |
+| Func/ExportVideoCheckFrame.m | Save the closest original frame to CheckingEvent, including events outside the clip |
+
+Reviewed main_video_clip, GPSVideoClipping, RemapTimeFrameBpod, existing exporters, KilosortOutputClass, AlignBehToEphysBit, ShowAviFiles, ExtractMask, FindLEDonoffGPS, decodeBitMarker, findseqmatchrev and MapVidFrameTime2Bpod. Kept the existing interactive ROI and LED functions, decoder, sequence matcher and time mapper unchanged. File discovery is local to ExtractVideoFrameInfo because the old file-count heuristic could discard a valid split AVI.
+
+## Running a session
+
+1. Put the chosen entry script beside the MAT file and Top, Field, Front and Init folders. Set the MATLAB current folder to that session, as in Lamine 20251116. The existing ZZHCodes functions and classes must be on the MATLAB path.
+2. Edit the first two sections. selected follows Top, Field, Front, Init. Default selection is Top only. Set c.bit_code and c.field_led independently. For Michael 20240716a set both false. To export all four set selected = [true true true true]. Do not change the LED rate to match a dependent camera. The default bit parameters are 60 ms per bit, 9 data bits, 120/60 ms header and 50 Hz LED camera.
+3. c.output defaults to pwd. Set c.output to a separate absolute folder before running if existing session products must be preserved. c.remake = true replaces matching clips. Setting it false skips existing MP4/MAT pairs including their check frames. It does not protect session-level outputs. Use separate output folders for the two clock modes.
+4. Run the sections in order. Select the LED on the max projection of frames 1000:3000 and select the intensity and amplitude-duration thresholds. Single pulses require an additional manual sequence cutoff per target clock. Top is processed automatically for dependent views, even if its clip export is disabled. A marked Field can run alone.
+5. To repeat LED selection after extraction, keep data in memory or reload the corresponding RawFrameInfo<View>.mat field into data before the match section. To recut, run settings and session loading, then data = load(fullfile(c.output,'UsedData.mat')) and the export section. Use only data from the same session, views and clock mode. Changes to marker type, reference or mapping parameters require realignment.
+
+## Timing and indexing
+
+- Behavior times are (TrialStartTime + event) * 1000. Ephys event timings are already ms. Required single-valued events are CentIn, CentOut, InitIn and InitOut. The ephys arrays must have one value per TrialID in acquisition order. Sparse choice and trigger events are selected separately. IDs must be finite and unique. Sequence positions are converted to actual IDs. The two pulse matches must agree in ephys mode. At least two increasing valid anchors are required.
+- Raw camera time is tsStart + tframe in ms. Each camera retains its own sampling grid. TXT blocks are ordered by first timestamp. A base AVI and its named continuations are counted together. The final cumulative N/n footer is excluded from the index jump check. Index jumps warn. Nonmonotone timestamps, absent files, ambiguous counts or unpaired AVI files stop processing.
+- Observed zero or one surplus timestamp per TXT. The one-surplus case warns and assumes the last timestamp is unused. This is an explicit assumption, not a measured location of a lost frame. The former global concatenation could carry a surplus across a block boundary. Regenerating from raw files can therefore change later frame times and matches. The zero-difference regression below uses saved frame times.
+- Independent views use their own LED onset and the existing piecewise offset map. MarkingEvent defaults to CentInTime, LagEvent to InitInTime. The switch occurs 500 ms before estimated InitIn. The decoder's edge trimming is done before calling it to preserve header indices.
+- Unmarked Field, Front and Init use the nearest Top timestamp on the shared recording clock plus the inter-camera time difference. Midpoint ties use the earlier Top frame. As in GPSVideoClipping, Init uses a zero-lag Top map. This assumes common camera timestamps. The method transfers offsets through gaps and beyond the endpoints when recordings overlap. It cannot measure camera-specific drift.
+- The default windows in ms are Top and Front CentIn [-1000,3000], Field CentIn [-10000,500], Init InitOut [-2000,2000]. Event selection is independent of the marker. Windows crossing AVI boundaries or short by more than 50 ms are skipped. Playback is 0.4 times the estimated rate rounded to tens of Hz. Top uses the event strip, Field and Front use gray frames, Init shows trial and time labels. Rendering was reorganized and is not pixel-identical to legacy figures.
+- RawFrameInfo<View>.mat holds LED measurements. FrameInfo<View>.mat and .csv hold mapped frames. UsedData.mat contains FrameInfo<View>, FrameTable<View> and ClipInfo. ClipInfo now groups per-view options. CSV frame times are ms. Legacy FrameInfo Bpod event times are seconds and ephys event times ms. VidMeta.EventTimeB/E are seconds, FrameTimesB/E are ms. Behavior-only output omits ephys fields.
+- Each successful clip has a same-stem MAT and MP4 under <view>/Clips. The filename contains the rounded event time in ms on the export clock. VidMeta.EventIndex is the actual trial ID. FrameIndx and CheckFrameIndx are session-wide, EventFrame is clip-local. PNGs in Clips/FrameCheck use the original image with optional X reversal. The default event is CentOutTime. CheckEventTime and CheckFrameTime are ms. A nonfinite event or nearest distance greater than one median frame interval warns and leaves NaN check indices/times. No PNG is written for that case. Old PNGs are not deleted. A small sampling residual alone does not establish physical synchronization.
+
+## Verification and limitations
+
+MATLAB R2022b ran in separate batch processes. Logs below are from isolated tests. The test directory was %TEMP%\gpsClip1218. No full interactive reprocessing was performed.
+
+- Lamine 20251116. Loaded RTarray and existing FrameInfoTop. Replaying saved anchors and frame times gave maximum absolute differences of 0 ms for both Bpod and ephys. Trial 41 produced 201 frames with event frame 51, CentIn470995. Trial 105 was skipped at the AVI boundary. CentOut check index 23537 was 5.8 ms after the event. A behavior-only 11-frame clip used CentIn747360 and retrieved the same check image outside its window.
+- Lamine 20251116. For a noninteractive decoder test, a temporary test substitute converted stored ROI values above 12000 into on/off periods. The production decoder and matching code recovered 166 IDs with 166 shared with the saved result. This does not exercise hand-drawn ROI selection or the interactive LED thresholds. No substitute was copied to Video.
+- Lamine 20251125. Loaded the standalone GPSBehSessionClass obj and built a 172-row behavior table.
+- Michael 20240716a. Only the four camera folders were present. Real TXT and AVI counts gave Top 134997 frames at median 20 ms, Field 53998 at 50 ms, Front 134998 at 20 ms and Init 53998 at 50 ms. Field and Init had a split first AVI group. The third Top TXT had a frame index jump. Reference transfer was checked with known synthetic offsets. Short Field, Front and Init MP4, MAT and PNG outputs were tested with Michael images and synthetic timing based on Lamine event rows. These temporary files are software fixtures, not aligned Michael trials.
+- Pulse matching. Tested 65 synthetic 200 ms pulses with a two-ID gap. The original findseqmatchrev ran with a temporary fixed manual cutoff of 28. Both behavior-only and dual-clock ID assertions passed. Michael's real behavioral alignment and an independently marked Field were not manually validated.
+- Code Analyzer reported four TNMLP performance suggestions for VideoReader/VideoWriter in loops. The input or output path varies by file or trial. No syntax errors were reported. MATLAB issued an H.264 even-dimension padding warning during Top rendering.
+- Future verification should include manual LED selection and visual review of checking frames at camera file boundaries, especially the one-surplus assumption. No claim of absolute biological alignment accuracy is made.
+
+## Batch transcripts
+
+
+
+### inspect.log
+
+    {'PokeCentIn'}    {'Trigger'}    {'PokeCentOut'}    {'PokeChoiceIn'}    {'PokeInitIn'}    {'PokeInitOut'}
+
+   167
+   167
+   118
+   167
+   134
+   167
+   167
+
+    Subject      Session      Treatment    Dose    Label     SessionStartTime    Trials    TrialStartTime    TrialCentInTime    Stage    Order    InitInTime    InitOutTime    CentInTime    CentOutTime    ChoicePokeTime     ChoiceCueTime      TriggerCueTime    PortCorrect    PortChosen    FP     RW      Outcome       ST       LogST       HD      HDv      RT        MT       CT      Cued
+    ________    __________    _________    ____    ______    ________________    ______    ______________    _______________    _____    _____    __________    ___________    __________    ___________    ______________    ________________    ______________    ___________    __________    ___    ___    _________    ______    _______    ______    ___    ______    ______    _____    ____
+
+    "Lamine"    "20251116"     "None"       0      "None"       "12:04:56"         1           2.5566            8.8855           0        0        0.8122        3.2068         6.3289        6.4998           7.1839        6.3289    7.1839        6.4289             2             2         0.1    1.9    "Correct"    3.1221    0.49445    0.1709    NaN    0.0709    0.6841    0.755     1  
+
+Cam_DA0069619+2024_7_16_12_05_40.7944169++.avi 8999
+Cam_DA0069619+2024_7_16_12_05_40.7944169+.avi 28650
+Cam_DA0069619+2024_7_16_12_05_40.7944169+_20240716_122934_0.avi 16349
+Cam_00D41933012+2024_7_16_12_05_40.7934195+++.avi 44999
+Cam_00D41933012+2024_7_16_12_05_40.7934195++.avi 44999
+Cam_00D41933012+2024_7_16_12_05_40.7934195+.avi 45000
+Cam_L16636084+2024_7_16_12_05_40.7944169++.avi 8999
+Cam_L16636084+2024_7_16_12_05_40.7944169+.avi 28650
+Cam_L16636084+2024_7_16_12_05_40.7944169+_20240716_122934_0.avi 16349
+Cam_L16636102+2024_7_16_12_05_40.7954142+++.avi 44998
+Cam_L16636102+2024_7_16_12_05_40.7954142++.avi 44999
+Cam_L16636102+2024_7_16_12_05_40.7954142+.avi 45000
+
+
+### early.log
+
+[Warning: Camera index jump in E:\YuLab\Work\GPS\Video\Michael\20240716a\Top\Cam_L16636102+2024_7_16_12_05_40.7954142+++.txt. Keeping recorded timestamps.] 
+[> In ExtractVideoFrameInfo (line 22)
+In earlyTest (line 7)] 
+[Warning: Ignoring one trailing timestamp in Cam_L16636102+2024_7_16_12_05_40.7954142++] 
+[> In ExtractVideoFrameInfo (line 53)
+In earlyTest (line 7)] 
+[Warning: Ignoring one trailing timestamp in Cam_L16636102+2024_7_16_12_05_40.7954142+++] 
+[> In ExtractVideoFrameInfo (line 53)
+In earlyTest (line 7)] 
+Top 134997 frames dt=20
+[Warning: Ignoring one trailing timestamp in Cam_DA0069619+2024_7_16_12_05_40.7944169+] 
+[> In ExtractVideoFrameInfo (line 53)
+In earlyTest (line 7)] 
+[Warning: Ignoring one trailing timestamp in Cam_DA0069619+2024_7_16_12_05_40.7944169++] 
+[> In ExtractVideoFrameInfo (line 53)
+In earlyTest (line 7)] 
+Field 53998 frames dt=50
+[Warning: Ignoring one trailing timestamp in Cam_L16636084+2024_7_16_12_05_40.7944169+] 
+[> In ExtractVideoFrameInfo (line 53)
+In earlyTest (line 7)] 
+[Warning: Ignoring one trailing timestamp in Cam_L16636084+2024_7_16_12_05_40.7944169++] 
+[> In ExtractVideoFrameInfo (line 53)
+In earlyTest (line 7)] 
+Init 53998 frames dt=50
+[Warning: Ignoring one trailing timestamp in Cam_00D41933012+2024_7_16_12_05_40.7934195++] 
+[> In ExtractVideoFrameInfo (line 53)
+In earlyTest (line 7)] 
+[Warning: Ignoring one trailing timestamp in Cam_00D41933012+2024_7_16_12_05_40.7934195+++] 
+[> In ExtractVideoFrameInfo (line 53)
+In earlyTest (line 7)] 
+Front 134998 frames dt=20
+
+
+### smoke1.log
+
+AlignVideoFrameTime.m
+ExportVideoCheckFrame.m
+ExportVideoClips.m
+L 34 (C 14-24): TNMLP: Move the toolbox function out of the loop for better performance.
+L 50 (C 14-24): TNMLP: Move the toolbox function out of the loop for better performance.
+
+ExtractVideoFrameInfo.m
+L 42 (C 18-28): TNMLP: Move the toolbox function out of the loop for better performance.
+L 69 (C 14-24): TNMLP: Move the toolbox function out of the loop for better performance.
+
+GetVideoEventInfo.m
+MatchVideoTrials.m
+main_videoClipBeh.m
+main_videoClipEphys.m
+smoke.m
+     0
+
+     0
+
+[Warning: The video's width and height has been padded to be a multiple of two as required by the H.264 codec.] 
+Skipping Top trial 105: incomplete or split window.
+Top: wrote 1 of 2 matched trials.
+           Subject: "Lamine"
+           Session: "20251116"
+             Event: 'CentInTime'
+        EventIndex: 41
+        EventTimeB: 747.3598
+       FrameTimesB: [201x1 double]
+         FrameIndx: [201x1 double]
+         NumFrames: 201
+        EventFrame: 51
+       NumFramePre: 50
+      NumFramePost: 150
+         VideoName: 'C:\Users\ZhuohaoZhang\AppData\Local\Temp\gpsClip1218\Top\Clips\Lamine_20251116_CentIn470995_TopView.mp4'
+         SizeVideo: [1024 1280]
+              Code: 'C:\Users\ZhuohaoZhang\AppData\Local\Temp\gpsClip1218\ExportVideoClips'
+         CreatedOn: '2026-12-18'
+        EventTimeE: 470.9950
+       FrameTimesE: [201x1 double]
+     CheckingEvent: 'CentOutTime'
+    CheckEventTime: 4.7267e+05
+    CheckFrameIndx: 23537
+    CheckFrameTime: 4.7267e+05
+
+[Warning: The video's width and height has been padded to be a multiple of two as required by the H.264 codec.] 
+Top: wrote 1 of 1 matched trials.
+PASS
+
+
+### full1.log
+
+AlignVideoFrameTime.m
+AlignVideoViews.m
+ExportVideoCheckFrame.m
+ExportVideoClips.m
+L 39 (C 14-24): TNMLP: Move the toolbox function out of the loop for better performance.
+L 51 (C 14-24): TNMLP: Move the toolbox function out of the loop for better performance.
+
+ExtractVideoFrameInfo.m
+L 42 (C 18-28): TNMLP: Move the toolbox function out of the loop for better performance.
+L 69 (C 14-24): TNMLP: Move the toolbox function out of the loop for better performance.
+
+FindLEDonoffGPS.m
+GetVideoEventInfo.m
+MatchVideoTrials.m
+main_videoClipBeh.m
+main_videoClipEphys.m
+smoke.m
+     0
+
+     0
+
+[Warning: The video's width and height has been padded to be a multiple of two as required by the H.264 codec.] 
+Skipping Top trial 105: incomplete or split window.
+Top: wrote 1 of 2 matched trials.
+           Subject: "Lamine"
+           Session: "20251116"
+             Event: 'CentInTime'
+        EventIndex: 41
+        EventTimeB: 747.3598
+       FrameTimesB: [201x1 double]
+         FrameIndx: [201x1 double]
+         NumFrames: 201
+        EventFrame: 51
+       NumFramePre: 50
+      NumFramePost: 150
+         VideoName: 'C:\Users\ZhuohaoZhang\AppData\Local\Temp\gpsClip1218\Top\Clips\Lamine_20251116_CentIn470995_TopView.mp4'
+         SizeVideo: [1024 1280]
+              Code: 'C:\Users\ZhuohaoZhang\AppData\Local\Temp\gpsClip1218\ExportVideoClips'
+         CreatedOn: '2026-12-18'
+        EventTimeE: 470.9950
+       FrameTimesE: [201x1 double]
+     CheckingEvent: 'CentOutTime'
+    CheckEventTime: 4.7267e+05
+    CheckFrameIndx: 23537
+    CheckFrameTime: 4.7267e+05
+
+[Warning: The video's width and height has been padded to be a multiple of two as required by the H.264 codec.] 
+Top: wrote 1 of 1 matched trials.
+PASS
+decoded=166 matched=166
+   172
+
+Field: wrote 1 of 1 matched trials.
+Front: wrote 1 of 1 matched trials.
+Init: wrote 1 of 1 matched trials.
+ALL PASS
+
+
+### pulse1.log
+
+#############################
+########## Please wait #########
+#############################
+Elapsed time is 0.255692 seconds.
+
+Select one point to define min corr, end seleciton by right click
+#############################
+########## Please wait #########
+#############################
+Elapsed time is 0.126235 seconds.
+
+Select one point to define min corr, end seleciton by right click
+Ephys pulse PASS
+#############################
+########## Please wait #########
+#############################
+Elapsed time is 0.089103 seconds.
+
+Select one point to define min corr, end seleciton by right click
+Beh pulse PASS
+
+
+## Follow-up | Michael 20240716a actual RTarray validation
+
+This supersedes the earlier lack of Michael ephys data. The source folder was read only. No production code was changed. Outputs and batch logs are in %TEMP%\gpsClip1218\realMichael. The first inspection command failed on a path quoting issue and was rerun with the corrected working directory (inspect2.log).
+
+RTarray_Michael_20240716a.mat contains 89 behavior rows (IDs 1-89) and 88 ephys trials (2-89). Reused the camera frame indices and timestamps extracted in earlyTest. Read all three original Top AVIs with FFmpeg at native frame order. Used mean gray intensity in a 10 x 10 crop starting at zero-based (908,214). Counts 45000 + 44999 + 44998 agree with MATLAB. The batch called the installed FindLEDonoffGPS and findseqmatchrev. A temporary getpts fixture supplied fixed values instead of clicks (70 detrended gray units, amplitude boundary 80, match score 35). This was a real-data test with no synthetic anchors. It did not test interactive selection or re-run the MATLAB full-frame ROI loop.
+
+Detected 88 single pulses (10 frames each). Dual matching retained 88 IDs 2-89. No missing ephys IDs. Absolute inter-onset interval differences across 87 adjacent trials in ms (MATLAB median, p95, max) were 6.4019, 18.9037, 29.3347 for ephys and 6.6000, 18.7200, 29.6000 for behavior. These are interval checks before mapping, not a measurement of physical synchronization error.
+
+Full window eligibility checked for all 88 matches per camera. Top 88, Front 88, Field 86, Init 87. Field 58 spans AVI parts. Field 73 ends at +441 ms instead of +500 ms. Init 21 ends at +1949.204 ms instead of +2000 ms. Both short windows exceed the unchanged 50 ms tolerance. No change to skip rules.
+Only trial 41 was exported in all views. Verified MP4, VidMeta and CentOut check PNGs. Top/Front 201 frames each (event 51), Field 211 (201), Init 80 (41). Nearest check frame minus CentOut in ms was +3.6 Top, +3.6 Front, +10.6 Field and +6.6 Init. Field and Init checks lie outside the clips. Reviewed check thumbnails. Init faces the other port, so the animal is absent there at CentOut. Sampling residuals do not independently validate camera latency.
+
+### validate1.log
+D:\Codes\ZZHCodes\Video\Func\FindLEDonoffGPS.m
+D:\Codes\ZZHCodes\Video\Func\findseqmatchrev.m
+
+Select threshold, end selection by right click
+Select mulitple points to define a decision boundary, end selection by right click
+#############################
+########## Please wait #########
+#############################
+Elapsed time is 0.207290 seconds.
+
+Select one point to define min corr, end seleciton by right click
+#############################
+########## Please wait #########
+#############################
+Elapsed time is 0.258151 seconds.
+
+Select one point to define min corr, end seleciton by right click
+IDs missed
+matched 88, first 2 last 89
+    6.4019   18.9037   29.3347
+
+    6.6000   18.7200   29.6000
+
+Top valid=88 skipped=    3.6000    9.0100    9.8000
+
+[Warning: The video's width and height has been padded to be a multiple of two as required by the H.264 codec.] 
+Top: wrote 1 of 1 matched trials.
+Front valid=88 skipped=    3.8000    9.0100    9.9000
+
+Front: wrote 1 of 1 matched trials.
+Field valid=86 skipped=    58    73
+
+   12.9000   24.4000   24.9000
+
+Field: wrote 1 of 1 matched trials.
+Init valid=87 skipped=    21
+
+   15.0500   24.6100   25.6000
+
+Init: wrote 1 of 1 matched trials.
+MICHAEL PASS
+
+### matches.csv
+TrialID,VideoMs,EphysMs,BpodMs
+2,13402,16049.6052690342,50657.9
+3,31803,34439.7230612963,69047.9
+4,54103,56739.4964768605,91347.5
+5,77203,79842.4437422463,114450.3
+6,117845,120492.121767888,155099.7
+7,140885,143535.441556419,178142.9
+8,194787,197437.944199513,232045
+9,284591,287239.197401181,321845.6
+10,346072,348705.682874981,383311.6
+11,375072,377714.023954692,412319.8
+12,390012,392660.892396785,427266.5
+13,405220,407844.420357038,442449.9
+14,424820,427449.860566255,462055.2
+15,440060,442684.457649892,477289.7
+16,454460,457099.362973186,491704.5
+17,470860,473488.228004592,508093.3
+18,485840,488471.441249833,523076.3
+19,500620,503255.18737546,537860
+20,515420,518055.114213143,552659.8
+21,534867,537506.338258343,572110.8
+22,598027,600668.47174758,635272.5
+23,610727,613372.707536734,647976.6
+24,623627,626261.022728333,660864.9
+25,640787,643428.150745056,678031.8
+26,663168,665812.129504536,700415.7
+27,680128,682759.745109531,717363.2
+28,693309,695952.437853195,730555.7
+29,708870,711506.033809135,746109.2
+30,724019,726655.9559509,761259.1
+31,736699,739331.399896002,773934.4
+32,793243,795869.20366552,830471.8
+33,836648,839284.981508918,873887.2
+34,851269,853897.337163075,888499.4
+35,893095,895708.339698649,930310.1
+36,926327,928956.945411074,963558.5
+37,978937,981547.961558233,1016149.1
+38,994958,997572.516962762,1032173.6
+39,1009338,1011950.22748802,1046551.1
+40,1024419,1027040.92875089,1061641.7
+41,1039579,1042190.68409368,1076791.4
+42,1056679,1059285.21790359,1093885.7
+43,1071080,1073683.94791432,1108284.4
+44,1085840,1088454.00611409,1123054.3
+45,1100401,1103019.35022236,1137619.6
+46,1216026,1218630.80682673,1253230.1
+47,1235069,1237665.29492832,1272264.5
+48,1256049,1258652.10585562,1293251.2
+49,1271311,1273907.28202779,1308506.2
+50,1285652,1288251.03213661,1322849.8
+51,1301632,1304236.03475589,1338834.7
+52,1320593,1323189.30589771,1357787.8
+53,1333595,1336191.93887012,1370790.4
+54,1349215,1351810.45967428,1386408.8
+55,1362015,1364622.59507901,1399220.8
+56,1376261,1378864.14854157,1413462.2
+57,1391542,1394133.0136396,1428730.9
+58,1440147,1442727.88203079,1477325.5
+59,1459967,1462561.67420368,1497159.1
+60,1497689,1500278.03691708,1534875.2
+61,1529229,1531825.20384577,1566422.1
+62,1549311,1551890.08596698,1586486.8
+63,1567491,1570085.02401611,1604681.6
+64,1586152,1588743.42655473,1623339.9
+65,1603612,1606194.87423089,1640791.3
+66,1691340,1693922.94846234,1728518.6
+67,1738579,1741132.61375641,1775728
+68,1757101,1759651.9654487,1794247.1
+69,1775302,1777849.76948249,1812444.8
+70,1793182,1795739.98698211,1830334.9
+71,1813162,1815713.49039826,1850308.2
+72,1830182,1832734.83200393,1867329.4
+73,1846185,1848739.37531736,1883333.8
+74,2114721,2117263.79688619,2151856.2
+75,2133801,2136345.10873468,2170937.3
+76,2169641,2172183.50462049,2206775.4
+77,2195701,2198237.10270404,2232828.8
+78,2219141,2221676.96134509,2256268.5
+79,2238021,2240554.43009697,2275145.9
+80,2262081,2264613.10138642,2299204.3
+81,2296221,2298771.99096885,2333362.9
+82,2349542,2352087.77239021,2386678.3
+83,2368822,2371359.88800485,2405950.3
+84,2390942,2393481.21298729,2428071.4
+85,2413662,2416212.03706875,2450802
+86,2476985,2479514.66499716,2514104.2
+87,2498445,2500979.51393521,2535568.9
+88,2516726,2519262.11170985,2553851.3
+89,2543188,2545715.26842955,2580304.3
+
