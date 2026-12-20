@@ -1,6 +1,6 @@
 classdef GPSTrajSessionClass < GPSTrajClass
-    %UNTITLED Summary of this class goes here
-    %   Detailed explanation goes here
+    % For Top files use GPSTrajSessionClass(file,[],window,clock).
+    % window: extended (default), core or full. clock: Bpod (default) or Ephys.
 
     properties
         SessionFolder
@@ -64,35 +64,50 @@ classdef GPSTrajSessionClass < GPSTrajClass
     end
 
     methods
-        function obj = GPSTrajSessionClass(DLCTrackingOutFile, BehClassFile)
-            %UNTITLED Construct an instance of this class
-            %   Detailed explanation goes here
+        function obj = GPSTrajSessionClass(DLCTrackingOutFile, BehClassFile, window, clock)
+            if nargin<2, BehClassFile = []; end
+            if nargin<3, window = 'extended'; end
+            if nargin<4, clock = 'Bpod'; end
             obj.SessionFolder = fileparts(DLCTrackingOutFile);
-
             obj.DLCTrackingOutFile = DLCTrackingOutFile;
             obj.BehClassFile = BehClassFile;
-            BehClass = load(BehClassFile, "obj");
+            loaded = load(DLCTrackingOutFile,'DLCTrackingOut');
+            data = loaded.DLCTrackingOut;
+            if isfield(data,'TrialFlags')
+                obj.Session = data.Session;
+                obj.Subject = data.Subject;
+                obj.Task = data.Task;
+                for key = ["Protocol","TargetFP","Treatment","Dose","Label","Experimenter"]
+                    obj.(key) = data.meta.(key);
+                end
+                % Existing behavioral methods expect seconds and log10(seconds).
+                obj.BehTable = data.TrialInfo;
+                for key = data.meta.BehaviorTimeFields
+                    obj.BehTable.(key) = data.TrialInfo.(key)/1000;
+                end
+                obj.BehTable.LogST = log10(obj.BehTable.ST);
+                obj.DLCTracking = selectTopTrials(data,window,clock);
+            else
+                % Legacy PoseTracking files still require the behavior object.
+                assert(nargin==2,'Legacy files require a behavior file and use their original window.');
+                BehClass = load(BehClassFile, "obj");
 
-            obj.Session      = BehClass.obj.Session;
-            obj.Subject      = BehClass.obj.Subject;
+                obj.Session      = BehClass.obj.Session;
+                obj.Subject      = BehClass.obj.Subject;
 
-            obj.Task         = BehClass.obj.Task;
-            obj.Protocol     = BehClass.obj.Protocol;
-            obj.TargetFP     = BehClass.obj.TargetFP;
+                obj.Task         = BehClass.obj.Task;
+                obj.Protocol     = BehClass.obj.Protocol;
+                obj.TargetFP     = BehClass.obj.TargetFP;
 
-            obj.Treatment    = BehClass.obj.Treatment;
-            obj.Dose         = BehClass.obj.Dose;
-            obj.Label        = BehClass.obj.Label;
-            obj.Experimenter = BehClass.obj.Experimenter;
+                obj.Treatment    = BehClass.obj.Treatment;
+                obj.Dose         = BehClass.obj.Dose;
+                obj.Label        = BehClass.obj.Label;
+                obj.Experimenter = BehClass.obj.Experimenter;
 
-            obj.BehTable     = BehClass.obj.BehavTable;
-
-            load(DLCTrackingOutFile, "DLCTrackingOut");
-            obj.DLCTracking = DLCTrackingOut;
-
-            fprintf("\n%s\n", obj.Session);
-
-            obj.removeOddTrials();
+                obj.BehTable     = BehClass.obj.BehavTable;
+                obj.DLCTracking = data;
+                obj.removeOddTrials();
+            end
 
             obj.TraceMatrix.In  = obj.get_matrix(obj.Features, obj.TimeFromIn, obj.TimeMatIn);   % time aligned to cent-poke-in time
             obj.TraceMatrix.Out = obj.get_matrix(obj.Features, obj.TimeFromOut, obj.TimeMatOut); % time aligned to cent-poke-out time
@@ -102,6 +117,9 @@ classdef GPSTrajSessionClass < GPSTrajClass
 
         %%
         function removeOddTrials(obj)
+
+            % Quality selection for new files is handled by TrialFlags.
+            if isfield(obj.DLCTracking,'TrialID'), return; end
 
             % check time mapping error
             time_error = cellfun(@(t) sum(diff(t)<=0), obj.TimeFromIn);
@@ -156,7 +174,9 @@ classdef GPSTrajSessionClass < GPSTrajClass
 
         %%
         function trial_info = get.TrialInfo(obj)
-            trial_info = obj.BehTable(obj.Trial, :);
+            [found,rows] = ismember(obj.Trial,obj.BehTable.Trials);
+            assert(all(found),'Missing behavior TrialID.');
+            trial_info = obj.BehTable(rows,:);
         end
 
         function num_trials = get.NumTrials(obj)
@@ -164,33 +184,51 @@ classdef GPSTrajSessionClass < GPSTrajClass
         end
 
         function trial = get.Trial(obj)
-            trial = obj.DLCTracking.PoseTracking(1).BpodEventIndex(1,:)';
+            if isfield(obj.DLCTracking,'TrialID')
+                trial = obj.DLCTracking.TrialID;
+            else
+                trial = obj.DLCTracking.PoseTracking(1).BpodEventIndex(1,:)';
+            end
         end
 
         %%
         function time_from_in = get.TimeFromIn(obj)
+            if isfield(obj.DLCTracking,'TimeFromIn')
+                time_from_in = obj.DLCTracking.TimeFromIn;
+                return
+            end
             time_from_in = cellfun(@(x) x(:, 4)', obj.DLCTracking.PoseTracking(1).PosData, 'UniformOutput', false)';
         end
 
         function time_from_out = get.TimeFromOut(obj)
-            in2out = num2cell(1000 * (obj.TrialInfo.CentOutTime - obj.TrialInfo.CentInTime));
+            if isfield(obj.DLCTracking,'InToOut')
+                in2out = num2cell(obj.DLCTracking.InToOut);
+            else
+                in2out = num2cell(1000 * (obj.TrialInfo.CentOutTime - obj.TrialInfo.CentInTime));
+            end
             time_from_out = cellfun(@(x, y) x - y, obj.TimeFromIn, in2out, 'UniformOutput', false);
         end
 
         function time_from_cue = get.TimeFromCue(obj)
-            in2cue = zeros(obj.NumTrials, 1);
-            
-            ind_non_pre = obj.TrialInfo.Outcome~="Premature";
-            in2cue(ind_non_pre) = 1000 * (obj.TrialInfo.TriggerCueTime(ind_non_pre) - obj.TrialInfo.CentInTime(ind_non_pre));
-            ind_no_cue = obj.TrialInfo.Outcome=="Premature" | obj.TrialInfo.Cued==0;
-            in2cue(ind_no_cue) = 1000 * obj.TrialInfo.FP(ind_no_cue);
-
+            info = obj.TrialInfo;
+            if isfield(obj.DLCTracking,'InToCue')
+                in2cue = obj.DLCTracking.InToCue;
+            else
+                in2cue = 1000*(info.TriggerCueTime-info.CentInTime);
+            end
+            % Trials without a delivered cue use the nominal foreperiod.
+            ind_no_cue = info.Outcome=="Premature" | info.Cued==0;
+            in2cue(ind_no_cue) = 1000*info.FP(ind_no_cue);
             in2cue = num2cell(in2cue);
             time_from_cue = cellfun(@(x, y) x - y, obj.TimeFromIn, in2cue, 'UniformOutput', false);
         end
 
         function time_warped = get.TimeWarpHD(obj)
-            in2out = num2cell(1000 * (obj.TrialInfo.CentOutTime - obj.TrialInfo.CentInTime));
+            if isfield(obj.DLCTracking,'InToOut')
+                in2out = num2cell(obj.DLCTracking.InToOut);
+            else
+                in2out = num2cell(1000 * (obj.TrialInfo.CentOutTime - obj.TrialInfo.CentInTime));
+            end
             time_warped = cellfun(@(x, y) x ./ y, obj.TimeFromIn, in2out, 'UniformOutput', false);
         end
 
@@ -213,19 +251,18 @@ classdef GPSTrajSessionClass < GPSTrajClass
         %% Angle of head
         function head_angle = get.AngleHead(obj)
 
-            indL = find(strcmp("ear_base_left" , obj.DLCTracking.BodyParts));
-            indR = find(strcmp("ear_base_right", obj.DLCTracking.BodyParts));
-
-            posL = obj.DLCTracking.PoseTracking(indL).PosData';
-            posR = obj.DLCTracking.PoseTracking(indR).PosData';
+            [posL,posR] = earPositions(obj.DLCTracking);
 
             head_vec = cellfun(@(x, y) y(:, 1:2) - x(:, 1:2), posL, posR, 'UniformOutput', false);
-%             head_angle = cellfun(@(x, y) calAngle(x, y), head_vec, obj.PortVec, 'UniformOutput', false);
-            head_angle = cellfun(@(x, y) calAngle(x, [-1 0]), head_vec, 'UniformOutput', false);
-
-%             angle_sign = cellfun(@(x, y) 2*(x(:, 2)>=y(2))-1, head_vec, obj.PortVec, 'UniformOutput', false);
-            angle_sign = cellfun(@(x, y) 2*(x(:, 2)>=0)-1, head_vec, 'UniformOutput', false);
-            head_angle = cellfun(@(x, y) x.*y, head_angle, angle_sign, 'UniformOutput', false);
+            if isfield(obj.DLCTracking,'TrialID')
+                % Image y increases down. Positive when the right ear moves down
+                % relative to the left-to-right port axis (degrees).
+                head_angle = cellfun(@(h,p) atan2d(p(2)*h(:,1)-p(1)*h(:,2),h*p'), ...
+                    head_vec,obj.PortVec,'UniformOutput',false);
+            else
+                head_angle = cellfun(@(h) calAngle(h,[-1 0]).*(2*(h(:,2)>=0)-1), ...
+                    head_vec,'UniformOutput',false);
+            end
             head_angle = cellfun(@(x) smoothdata(x', "gaussian", 5), head_angle, 'UniformOutput', false);
         end
 
@@ -259,11 +296,7 @@ classdef GPSTrajSessionClass < GPSTrajClass
         %% Position of head (X)
         function head_pos_x = get.PosXHead(obj)
 
-            indL = find(strcmp("ear_base_left", obj.DLCTracking.BodyParts));
-            indR = find(strcmp("ear_base_right", obj.DLCTracking.BodyParts));
-
-            posL = obj.DLCTracking.PoseTracking(indL).PosData';
-            posR = obj.DLCTracking.PoseTracking(indR).PosData';
+            [posL,posR] = earPositions(obj.DLCTracking);
 
             head_pos_x = cellfun(@(x, y, z) (y(:, 1) + x(:, 1))/2 - z(1), posL, posR, obj.PortCent, 'UniformOutput', false);
             head_pos_x = cellfun(@(x) smoothdata(x', "gaussian", 5), head_pos_x, 'UniformOutput', false);
@@ -272,11 +305,7 @@ classdef GPSTrajSessionClass < GPSTrajClass
         %% Position of head (Y)
         function head_pos_y = get.PosYHead(obj)
 
-            indL = find(strcmp("ear_base_left", obj.DLCTracking.BodyParts));
-            indR = find(strcmp("ear_base_right", obj.DLCTracking.BodyParts));
-
-            posL = obj.DLCTracking.PoseTracking(indL).PosData';
-            posR = obj.DLCTracking.PoseTracking(indR).PosData';
+            [posL,posR] = earPositions(obj.DLCTracking);
 
             head_pos_y = cellfun(@(x, y, z) (y(:, 2) + x(:, 2))/2 - z(2), posL, posR, obj.PortCent, 'UniformOutput', false);
             head_pos_y = cellfun(@(x) smoothdata(x', "gaussian", 5), head_pos_y, 'UniformOutput', false);
@@ -340,15 +369,8 @@ classdef GPSTrajSessionClass < GPSTrajClass
             d_y = cellfun(@(y) obj.cal_diff(y'), obj.PosYHead, 'UniformOutput', false);
 
             speed_vec = cellfun(@(dx, dy) [dx, dy], d_x, d_y, 'UniformOutput', false);
-%             port_vec_vert = cellfun(@(pv) [1 -1] .* [pv(2) pv(1)], obj.PortVec, 'UniformOutput', false);
-
-%             speed_dir_head = cellfun(@(x, y) calAngle(x, y), speed_vec, port_vec_vert, 'UniformOutput', false);
-            speed_dir_head = cellfun(@(x, y) calAngle(x, [0 1]), speed_vec, port_vec_vert, 'UniformOutput', false);
-
-%             angle_sign = cellfun(@(x, y) 2*(x(:, 1)>=y(1))-1, speed_vec, port_vec_vert, 'UniformOutput', false);
-            angle_sign = cellfun(@(x, y) 2*(x(:, 1)>=0)-1, speed_vec, port_vec_vert, 'UniformOutput', false);
-            speed_dir_head = cellfun(@(x, y) x.*y, speed_dir_head, angle_sign, 'UniformOutput', false);
-%             speed_dir_head = cellfun(@(x) unwrap(x, 180), speed_dir_head, 'UniformOutput', false);
+            % Preserve the image vertical as the direction reference.
+            speed_dir_head = cellfun(@(v) atan2d(v(:,1),v(:,2)),speed_vec,'UniformOutput',false);
             speed_dir_head = cellfun(@(x) smoothdata(x', "gaussian", 5), speed_dir_head, 'UniformOutput', false);
         end
 
@@ -427,4 +449,60 @@ classdef GPSTrajSessionClass < GPSTrajClass
         end % plot
 
     end
+end
+
+function track = selectTopTrials(data,window,clock)
+% Build the analysis view only. The MAT file retains every trial and frame.
+track.Window = validatestring(window,{'core','extended','full'});
+track.Clock = validatestring(clock,{'Bpod','Ephys'});
+use = data.TrialFlags.ValidTrial;
+if strcmp(track.Clock,'Ephys')
+    use = use & data.TrialFlags.HasEphys;
+end
+assert(any(use),'No valid Top trials on the %s clock.',track.Clock);
+track.TrialID = data.TrialFlags.TrialID(use);
+trials = data.Trials(use);
+assert(isequal([trials.TrialID]',track.TrialID),'Trial flags and trajectories disagree.');
+track.PortLoc = [trials.PortLoc];
+if strcmp(track.Clock,'Ephys')
+    [found,rows] = ismember(track.TrialID,data.EphysInfo.TrialID);
+    assert(all(found),'Missing ephys TrialID.');
+    e = data.EphysInfo(rows,:);
+    track.InToOut = e.CentOutTime-e.CentInTime;
+    track.InToCue = e.TriggerCueTime-e.CentInTime;
+end
+n = numel(trials);
+track.TimeFromIn = cell(n,1);
+track.EarLeft = cell(n,1);
+track.EarRight = cell(n,1);
+for i = 1:n
+    tr = trials(i);
+    switch track.Window
+        case 'core'
+            idx = tr.FrameBeg0:tr.FrameEnd0;
+        case 'extended'
+            idx = tr.FrameBeg:tr.FrameEnd;
+        case 'full'
+            idx = 1:tr.NumFrames;
+    end
+    if strcmp(track.Clock,'Ephys')
+        t = tr.FrameTimesE-tr.EventTimeE;
+    else
+        t = tr.FrameTimesB-tr.EventTimeB;
+    end
+    track.TimeFromIn{i} = t(idx)'; % row vector, ms relative to CentIn
+    track.EarLeft{i} = tr.Tracking.ear_base_left(idx,1:2);
+    track.EarRight{i} = tr.Tracking.ear_base_right(idx,1:2);
+end
+end
+
+function [left,right] = earPositions(track)
+% Each cell contains one trial, frames x coordinates in pixels.
+if isfield(track,'TrialID')
+    left = track.EarLeft;
+    right = track.EarRight;
+else
+    left = track.PoseTracking(strcmp("ear_base_left",track.BodyParts)).PosData';
+    right = track.PoseTracking(strcmp("ear_base_right",track.BodyParts)).PosData';
+end
 end
